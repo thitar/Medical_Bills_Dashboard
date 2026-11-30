@@ -37,28 +37,49 @@ cp medical-bill-dashboard.html html/index.html
 
 ### 2. Configure the Paperless-NGX address
 
-Edit `nginx.conf` and update the `proxy_pass` URL to point to your
-Paperless-NGX instance:
+Edit `nginx.conf`'s `location /api/` block. Two settings need to match
+your setup:
 
 ```nginx
 location /api/ {
-    proxy_pass  http://192.168.188.100:8000/api/;   # ← change this
-    # ...
+    resolver               127.0.0.11 valid=10s;
+    set                    $paperless_upstream paperless.docker.lab:8000;   # ← change this
+    proxy_pass              http://$paperless_upstream$request_uri;
+    proxy_set_header       Host paperless.docker.lab;                       # ← change this too
+    proxy_set_header       X-Real-IP $remote_addr;
+    proxy_set_header       X-Forwarded-For $proxy_add_x_forwarded_for;
 }
 ```
 
-Use the **local/LAN IP** of your Paperless-NGX server where possible.
+**`$paperless_upstream`** is where nginx actually connects — use the
+**local/LAN address** of your Paperless-NGX server where possible.
 Using a domain name that goes through an external reverse proxy can
 cause DNS and SSL issues inside Docker containers (see the Tailscale
-note below).
+note below). The `resolver` + variable form (rather than a bare
+`proxy_pass http://...`) makes nginx re-resolve this address
+periodically instead of caching it for the life of the worker process —
+needed if it's a hostname behind a dynamic IP.
 
-If you must use an HTTPS domain, add these directives to the
-`location /api/` block:
+**`Host`** is independent of the address above and must match whatever
+hostname Paperless-NGX itself expects — i.e. its `PAPERLESS_URL` /
+`PAPERLESS_ALLOWED_HOSTS` setting. Paperless-NGX (Django) rejects any
+request whose `Host` header doesn't match with a bare `400 Bad Request`,
+**even over a plain LAN connection** — this isn't only an HTTPS/domain
+concern. So you can dial the LAN address in `$paperless_upstream` while
+still sending the public hostname Paperless expects as `Host`:
 
 ```nginx
-proxy_ssl_server_name  on;
-proxy_set_header       Host your-domain.example.com;
+proxy_set_header       Host paperless.example.com;
 ```
+
+If you're unsure what Paperless expects, check its container's
+`PAPERLESS_URL` env var, or test directly:
+
+```bash
+curl -s -o /dev/null -w "%{http_code}\n" -H "Host: paperless.example.com" http://<lan-address>:8000/api/
+```
+
+A 200/302 means that Host is accepted; a 400 means it isn't.
 
 ### 3. Start
 
@@ -140,8 +161,10 @@ external domain names. Fix this by setting explicit DNS for Docker in
 
 Then restart Docker: `sudo systemctl restart docker`.
 
-Alternatively, use the local IP address of Paperless-NGX in `nginx.conf`
-instead of a domain name to avoid DNS resolution entirely.
+Alternatively, use the local IP address of Paperless-NGX in
+`$paperless_upstream` (see above) instead of a domain name to avoid DNS
+resolution entirely — just remember to still set `Host` to the hostname
+Paperless-NGX expects, or you'll get a 400 instead.
 
 ## `./html` permission errors (nginx 403)
 
